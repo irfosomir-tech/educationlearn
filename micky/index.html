@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Mickey's Candy Hunger</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Courier New', monospace; color: white; }
+        #instructions { 
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; 
+            display: flex; flex-direction: column; justify-content: center; align-items: center; 
+            background: rgba(0,0,0,0.95); z-index: 20; text-align: center; 
+        }
+        #ui { position: absolute; top: 20px; left: 20px; z-index: 10; pointer-events: none; }
+        button { padding: 15px 30px; font-size: 20px; cursor: pointer; background: #440000; color: white; border: 1px solid #ff0000; display: none; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <h1>CANDY: <span id="count">0</span> / 10</h1>
+        <p id="status">FIND THE DOORWAY</p>
+    </div>
+
+    <div id="instructions">
+        <h1 id="main-title">CONSTRUCTING HOUSE...</h1>
+        <p id="sub-text">Baking pathfinding nodes...</p>
+        <button id="startBtn">ENTER HOUSE</button>
+    </div>
+
+    <script>
+        const scripts = [
+            "https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js",
+            "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r128/examples/js/controls/PointerLockControls.js",
+            "https://cdn.jsdelivr.net/gh/mrdoob/three.js@r128/examples/js/loaders/GLTFLoader.js"
+        ];
+
+        let loadedCount = 0;
+        function loadNextScript() {
+            if (loadedCount < scripts.length) {
+                const script = document.createElement('script');
+                script.src = scripts[loadedCount];
+                script.onload = () => { loadedCount++; loadNextScript(); };
+                document.head.appendChild(script);
+            } else {
+                document.getElementById('main-title').innerText = "THE HUNGER";
+                document.getElementById('startBtn').style.display = "block";
+            }
+        }
+        loadNextScript();
+
+        document.getElementById('startBtn').onclick = () => initGame();
+
+        function initGame() {
+            let candiesCollected = 0, candiesInHand = 0, gameActive = false;
+            const clock = new THREE.Clock(), keys = {};
+            let mixer; 
+
+            const scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x050505, 0.1); 
+            
+            const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 1.6, 12); 
+
+            const renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            scene.add(new THREE.AmbientLight(0xffffff, 0.2)); 
+            const flashlight = new THREE.SpotLight(0xffffff, 2.5, 45, Math.PI/6, 0.5);
+            camera.add(flashlight);
+            camera.add(flashlight.target);
+            flashlight.target.position.set(0, 0, -1);
+            scene.add(camera);
+
+            const controls = new THREE.PointerLockControls(camera, document.body);
+            controls.lock();
+            controls.addEventListener('lock', () => {
+                document.getElementById('instructions').style.display = 'none';
+                gameActive = true;
+            });
+
+            // --- HOUSE WITH ROOMS ---
+            const houseSize = 40;
+            const wallMat = new THREE.MeshStandardMaterial({ color: 0x222222 });
+            const floorMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
+
+            const floor = new THREE.Mesh(new THREE.PlaneGeometry(houseSize, houseSize), floorMat);
+            floor.rotation.x = -Math.PI / 2;
+            scene.add(floor);
+
+            // Outer Walls
+            const createWall = (w, h, d, x, y, z) => {
+                const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+                mesh.position.set(x, y, z);
+                scene.add(mesh);
+                return mesh;
+            };
+
+            const walls = [];
+            walls.push(createWall(houseSize, 7, 1, 0, 3.5, -houseSize/2)); // Back
+            walls.push(createWall(houseSize, 7, 1, 0, 3.5, houseSize/2));  // Front
+            walls.push(createWall(1, 7, houseSize, -houseSize/2, 3.5, 0)); // Left
+            walls.push(createWall(1, 7, houseSize, houseSize/2, 3.5, 0));  // Right
+
+            // Divider Wall with Doorway
+            walls.push(createWall(16, 7, 1, -12, 3.5, 0)); // Left side of divider
+            walls.push(createWall(16, 7, 1, 12, 3.5, 0));  // Right side of divider
+            walls.push(createWall(8, 2, 1, 0, 6, 0));     // Header above door
+
+            // Table
+            const tableTop = new THREE.Mesh(new THREE.BoxGeometry(4, 0.2, 4), new THREE.MeshStandardMaterial({color:0x331100}));
+            tableTop.position.set(0, 1, -8);
+            scene.add(tableTop);
+
+            const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.3, 0.5), new THREE.MeshStandardMaterial({ color: 0xff0000 }));
+            bowl.position.set(0, 1.2, -8);
+            scene.add(bowl);
+
+            // --- PATHFINDING NODES ---
+            // Mickey will move to the node closest to the player
+            const nodes = [
+                new THREE.Vector3(0, 0, 8),   // Front Room Center
+                new THREE.Vector3(0, 0, 0),   // Doorway
+                new THREE.Vector3(0, 0, -8),  // Back Room Center (Table area)
+                new THREE.Vector3(-10, 0, -8),// Back Left Corner
+                new THREE.Vector3(10, 0, -8)  // Back Right Corner
+            ];
+
+            // --- CANDIES ---
+            const candies = [];
+            for(let i=0; i<10; i++) {
+                const c = new THREE.Mesh(new THREE.SphereGeometry(0.25), new THREE.MeshStandardMaterial({ color: 0x00ff00, emissive: 0x00ff00 }));
+                c.position.set(Math.random()*30-15, 0.4, Math.random()*30-15);
+                scene.add(c);
+                candies.push(c);
+            }
+
+            // --- MICKEY ---
+            let mickeyMesh, mickeyPos = new THREE.Vector3(-10, 0, -10);
+            const loader = new THREE.GLTFLoader();
+            loader.load('mickymouse.glb', (gltf) => {
+                mickeyMesh = gltf.scene;
+                scene.add(mickeyMesh);
+                if (gltf.animations.length) {
+                    mixer = new THREE.AnimationMixer(mickeyMesh);
+                    mixer.clipAction(gltf.animations[0]).play();
+                }
+            });
+
+            window.addEventListener('keydown', (e) => keys[e.code] = true);
+            window.addEventListener('keyup', (e) => keys[e.code] = false);
+
+            function animate() {
+                requestAnimationFrame(animate);
+                if (!gameActive) return;
+                const delta = clock.getDelta();
+                if (mixer) mixer.update(delta);
+
+                if (controls.isLocked) {
+                    const prevPos = camera.position.clone();
+                    if (keys['KeyW']) controls.moveForward(0.12);
+                    if (keys['KeyS']) controls.moveForward(-0.12);
+                    if (keys['KeyA']) controls.moveRight(-0.12);
+                    if (keys['KeyD']) controls.moveRight(0.12);
+
+                    // Solid Collision Logic
+                    const bound = houseSize/2 - 1.5;
+                    // Room wall collisions
+                    if (Math.abs(camera.position.x) > bound || Math.abs(camera.position.z) > bound) camera.position.copy(prevPos);
+                    
+                    // Divider wall collision
+                    if (Math.abs(camera.position.z) < 1.2 && Math.abs(camera.position.x) > 4) camera.position.copy(prevPos);
+
+                    // Table collision
+                    if (camera.position.distanceTo(tableTop.position) < 2.5) camera.position.copy(prevPos);
+                }
+
+                if (mickeyMesh) {
+                    // FIND BEST NODE (Pathfinding)
+                    // Mickey checks which node is closest to the player AND which node is closest to him
+                    let targetNode = nodes[0];
+                    let minDist = Infinity;
+                    nodes.forEach(node => {
+                        const d = node.distanceTo(camera.position);
+                        if (d < minDist) {
+                            minDist = d;
+                            targetNode = node;
+                        }
+                    });
+
+                    // If Mickey is already at the doorway node, he can chase the player directly
+                    let finalTarget = targetNode;
+                    if (mickeyPos.distanceTo(targetNode) < 1) {
+                        finalTarget = camera.position;
+                    }
+
+                    const dir = new THREE.Vector3().subVectors(finalTarget, mickeyPos).normalize();
+                    mickeyPos.add(dir.multiplyScalar(0.06));
+                    
+                    mickeyMesh.position.set(mickeyPos.x, 0, mickeyPos.z);
+                    mickeyMesh.lookAt(camera.position.x, 0, camera.position.z);
+
+                    if (camera.position.distanceTo(mickeyMesh.position) < 1.3) {
+                        alert("CAUGHT"); location.reload();
+                    }
+                }
+
+                candies.forEach(c => {
+                    if (c.visible && camera.position.distanceTo(c.position) < 1.2) {
+                        c.visible = false; 
+                        candiesInHand++;
+                    }
+                });
+
+                if (candiesInHand > 0 && camera.position.distanceTo(bowl.position) < 2.5) {
+                    candiesCollected += candiesInHand;
+                    candiesInHand = 0;
+                    document.getElementById('count').innerText = candiesCollected;
+                }
+
+                renderer.render(scene, camera);
+            }
+            animate();
+        }
+    </script>
+</body>
+</html>
